@@ -52,7 +52,7 @@ bool g_handshakeDone = false;     // true khi đã có R3c STA connect vào SSID
 // Khong duoc dung ket qua scan de kiem tra ton tai; phai WiFi.begin() truc tiep.
 #define TRUSTED_SSID "1A00a60d349d091982c62e3b7561c38f"
 #define TRUSTED_PASS "afd4fa706f49d71cc98d2a7a87284a7a"
-#define SCAN_INTERVAL_MS 30000UL
+#define SCAN_INTERVAL_MS 10000UL // shortcut: moi lan thu hotspot, AP cua R3b tat ~3s; neu R3c kho vao AP R3b thi nang lai 30000
 #define STA_CONNECT_TIMEOUT_MS 10000UL
 #define HEARTBEAT_INTERVAL_MS 15000UL
 unsigned long lastHeartbeatMs = 0;
@@ -1240,7 +1240,8 @@ bool connectToTrusted(uint32_t timeoutMs = 4000)
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("PhantomR3b");
   WiFi.setSleep(false);
-  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS);
+  // Kenh 6 = HOTSPOT_CHANNEL cua server Linux: quet kenh 6 truoc (AP an, ~1s), khong thay moi quet cac kenh khac.
+  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS, 6);
 
   Serial.printf("[WIFI] Dang ket noi %s...\n", TRUSTED_SSID);
   unsigned long t = millis();
@@ -1270,7 +1271,7 @@ void doWifiScan()
 
   // TRUSTED_SSID la AP an do Dongle phat. Thu ket noi truc tiep (probe request).
   Serial.println("[SCAN] Thu ket noi trusted AP an (Hotspot)...");
-  connectToTrusted(4000);
+  connectToTrusted(3000);
 }
 
 void checkSTAConnection()
@@ -2000,7 +2001,8 @@ void setup()
 
   Serial.println("[WIFI] Ket noi STA...");
   WiFi.setSleep(false);
-  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS);
+  // Kenh 6 = HOTSPOT_CHANNEL cua server Linux: quet kenh 6 truoc (AP an, ~1s), khong thay moi quet cac kenh khac.
+  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS, 6);
   unsigned long t = millis();
   bool connected = false;
   while (millis() - t < 4000UL)
