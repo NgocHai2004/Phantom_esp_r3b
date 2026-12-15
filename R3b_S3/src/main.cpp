@@ -5,8 +5,6 @@
 #include <SPI.h>
 #include <SD.h>
 #include <FS.h>
-#include <LittleFS.h>
-#include <vector>
 
 // ================== microSD PIN - ESP32-S3 ==================
 #define SD_CS 10
@@ -52,10 +50,8 @@ bool g_handshakeDone = false;     // true khi đã có R3c STA connect vào SSID
 // Khong duoc dung ket qua scan de kiem tra ton tai; phai WiFi.begin() truc tiep.
 #define TRUSTED_SSID "1A00a60d349d091982c62e3b7561c38f"
 #define TRUSTED_PASS "afd4fa706f49d71cc98d2a7a87284a7a"
-#define SCAN_INTERVAL_MS 10000UL // shortcut: moi lan thu hotspot, AP cua R3b tat ~3s; neu R3c kho vao AP R3b thi nang lai 30000
+#define SCAN_INTERVAL_MS 30000UL
 #define STA_CONNECT_TIMEOUT_MS 10000UL
-#define HEARTBEAT_INTERVAL_MS 15000UL
-unsigned long lastHeartbeatMs = 0;
 #define AP_CHANNEL 1
 #define AP_HIDDEN true
 #define AP_MAX_CONN 2
@@ -174,12 +170,12 @@ void logTransfer(const char *type, const String &name, uint64_t bytes, float sec
 struct DinhDanh
 {
   String ma_id = "BN-0001";
-  String ho_ten = "Nguyen Ngoc Hai";
+  String ho_ten = "Nguyen Van A";
   int nam_sinh = 1990;
   String dia_chi = "Ha Noi";
   String ngay_cap_dinh_danh = "2026-05-30";
-  String ten_thiet_bi = "PhantomR3b";
-  String id_thiet_bi = "001";
+  String ten_thiet_bi = "Pi Zero 2W";
+  String id_thiet_bi = "DEVICE-0001";
   String dia_chi_thiet_bi = "Ha Noi";
 };
 
@@ -229,6 +225,35 @@ static int _jInt(const String &j, const String &key)
   while (p < (int)j.length() && j[p] >= '0' && j[p] <= '9')
     v += j[p++];
   return v.length() ? v.toInt() : -1;
+}
+
+// Trích giá trị của "elemKey" trong object thứ "idx" của mảng "arrKey".
+// Dùng cho ssid_list.json: {"count":N,"ssids":[{"ssid":"..","pass":".."},...]}
+static String _jArrStr(const String &j, const String &arrKey, const String &elemKey, int idx)
+{
+  int p = j.indexOf("\"" + arrKey + "\"");
+  if (p < 0)
+    return "";
+  p = j.indexOf('[', p + arrKey.length() + 2);
+  if (p < 0)
+    return "";
+  // Lặp qua từng object {...} trong mảng, đếm đến idx.
+  int cur = -1;
+  while (true)
+  {
+    p = j.indexOf('{', p + 1);
+    if (p < 0)
+      return "";
+    cur++;
+    if (cur == idx)
+    {
+      int close = j.indexOf('}', p);
+      if (close < 0)
+        return "";
+      String obj = j.substring(p, close + 1);
+      return _jStr(obj, elemKey);
+    }
+  }
 }
 
 void loadDinhDanhFromSD()
@@ -282,9 +307,7 @@ bool saveDinhDanhToSD()
 }
 
 // ================== SSID LIST BINARY LOAD & SEEK ==================
-// Đọc (ssid, pass) tại index bất kỳ từ Flash LittleFS hoặc /ssid_list.bin trên SD. O(1) seek, 0 bytes RAM.
-bool g_ssidSourceFlash = false;
-
+// Đọc (ssid, pass) tại index bất kỳ từ /ssid_list.bin trên SD. O(1) seek, 0 bytes RAM.
 bool getSsidEntry(uint32_t idx, String &outSsid, String &outPass)
 {
   if (idx == 0)
@@ -293,17 +316,7 @@ bool getSsidEntry(uint32_t idx, String &outSsid, String &outPass)
     outPass = String(AP_PASS);
     return true;
   }
-
-  File f;
-  if (g_ssidSourceFlash)
-  {
-    f = LittleFS.open("/ssid_list.bin", "r");
-  }
-  else
-  {
-    f = SD.open("/ssid_list.bin", FILE_READ);
-  }
-
+  File f = SD.open("/ssid_list.bin", FILE_READ);
   if (!f)
   {
     outSsid = String(AP_SSID);
@@ -341,33 +354,6 @@ bool getSsidEntry(uint32_t idx, String &outSsid, String &outPass)
 void loadSsidList()
 {
   g_ssidCount = 0;
-  g_ssidSourceFlash = false;
-
-  // 1. Ưu tiên đọc từ bộ nhớ Flash nội bộ (LittleFS) - an toàn, không thể tháo rời
-  if (LittleFS.exists("/ssid_list.bin"))
-  {
-    File f = LittleFS.open("/ssid_list.bin", "r");
-    if (f)
-    {
-      size_t sz = f.size();
-      f.close();
-      g_ssidCount = sz / SSID_RECORD_SIZE;
-      if (g_ssidCount > SSID_LIST_MAX)
-        g_ssidCount = SSID_LIST_MAX;
-      if (g_ssidCount > 0)
-      {
-        g_ssidSourceFlash = true;
-        String firstSsid, firstPass, lastSsid, lastPass;
-        getSsidEntry(0, firstSsid, firstPass);
-        getSsidEntry(g_ssidCount - 1, lastSsid, lastPass);
-        Serial.printf("[SSID] Loaded %u (ssid,pass) from internal Flash LittleFS (first=%s, last=%s)\n",
-                      g_ssidCount, firstSsid.c_str(), lastSsid.c_str());
-        return;
-      }
-    }
-  }
-
-  // 2. Dự phòng: nếu Flash chưa nạp, đọc từ thẻ nhớ MicroSD
   File f = SD.open("/ssid_list.bin", FILE_READ);
   if (f)
   {
@@ -378,17 +364,15 @@ void loadSsidList()
       g_ssidCount = SSID_LIST_MAX;
     if (g_ssidCount > 0)
     {
-      g_ssidSourceFlash = false;
       String firstSsid, firstPass, lastSsid, lastPass;
       getSsidEntry(0, firstSsid, firstPass);
       getSsidEntry(g_ssidCount - 1, lastSsid, lastPass);
-      Serial.printf("[SSID] Loaded %u (ssid,pass) from MicroSD card (first=%s, last=%s)\n",
+      Serial.printf("[SSID] Loaded %u (ssid,pass) from /ssid_list.bin (first=%s, last=%s)\n",
                     g_ssidCount, firstSsid.c_str(), lastSsid.c_str());
       return;
     }
   }
-
-  // 3. Fallback: chỉ 1 SSID khởi điểm AP_SSID + pass AP_PASS.
+  // Fallback: chỉ 1 SSID khởi điểm AP_SSID + pass AP_PASS.
   g_ssidCount = 1;
   Serial.printf("[SSID] Fallback single AP: %s\n", AP_SSID);
 }
@@ -467,6 +451,7 @@ void ledAllOff()
 
 void ledRed(bool on) { digitalWrite(LED_RED, on ? LED_ON : LED_OFF); }
 void ledGreen(bool on) { digitalWrite(LED_GREEN, on ? LED_ON : LED_OFF); }
+void ledWhite(bool on) { digitalWrite(LED_WHITE, on ? LED_ON : LED_OFF); }
 
 void setLedState(LedState st)
 {
@@ -781,7 +766,7 @@ void handleDownload()
   setTransferLed(true);
   uint32_t dlStart = millis();
   server.sendHeader("Content-Disposition", "attachment; filename=\"" + name + "\"");
-  size_t sentBytes = server.streamFile(file, "application/octet-stream");
+  server.streamFile(file, "application/octet-stream");
   uint32_t dlMs = millis() - dlStart;
   file.close();
   endTransferLed();
@@ -792,16 +777,8 @@ void handleDownload()
                 name.c_str(), (unsigned long long)fileSize, dlSec, dlKBs);
   logTransfer("HTTP_DOWN", name, fileSize, dlSec, dlKBs, "ok");
 
-  if (sentBytes == fileSize)
-  {
-    SD.remove(path);
-    Serial.printf("[DOWNLOAD] Xoa file sau download: %s\n", name.c_str());
-  }
-  else
-  {
-    Serial.printf("[DOWNLOAD] Download chua xong (%u/%llu bytes), giu lai file: %s\n",
-                  (unsigned)sentBytes, (unsigned long long)fileSize, name.c_str());
-  }
+  SD.remove(path);
+  Serial.printf("[DOWNLOAD] Xoa file sau download: %s\n", name.c_str());
 }
 
 void handleDelete()
@@ -835,7 +812,8 @@ void handleDeleteAll()
     return;
   }
 
-  std::vector<String> filesToDelete;
+  uint32_t deleted = 0, failed = 0;
+
   while (true)
   {
     File file = dir.openNextFile();
@@ -846,20 +824,20 @@ void handleDeleteAll()
     {
       String fullName = String(file.name());
       int slash = fullName.lastIndexOf('/');
-      filesToDelete.push_back((slash >= 0) ? fullName.substring(slash + 1) : fullName);
+      String name = (slash >= 0) ? fullName.substring(slash + 1) : fullName;
+      file.close();
+
+      if (SD.remove("/uploads/" + name))
+        deleted++;
+      else
+        failed++;
     }
-    file.close();
+    else
+    {
+      file.close();
+    }
   }
   dir.close();
-
-  uint32_t deleted = 0, failed = 0;
-  for (const String &name : filesToDelete)
-  {
-    if (SD.remove("/uploads/" + name))
-      deleted++;
-    else
-      failed++;
-  }
 
   String json = "{\"ok\":";
   json += (failed == 0 ? "true" : "false");
@@ -897,6 +875,13 @@ void handleFileUpload()
     uploadFileName = safeFileName(upload.filename);
     uploadFilePath = "/uploads/" + uploadFileName;
 
+    WiFiClient cli = server.client();
+    if (cli)
+    {
+      cli.setTimeout(15000);
+      cli.setNoDelay(true);
+    }
+
     Serial.printf("[UPLOAD] START %s\n", uploadFileName.c_str());
     setTransferLed(true);
 
@@ -925,6 +910,7 @@ void handleFileUpload()
       uploadBytes += written;
       if (written != upload.currentSize)
         uploadError = "sd_write_failed";
+      yield();
     }
     else
     {
@@ -1021,6 +1007,13 @@ void handleFileUploadAll()
     uploadFileName = safeFileName(upload.filename);
     uploadFilePath = "/uploads/" + uploadFileName;
 
+    WiFiClient cli = server.client();
+    if (cli)
+    {
+      cli.setTimeout(15000);
+      cli.setNoDelay(true);
+    }
+
     Serial.printf("[UPLOAD-ALL] START %s\n", uploadFileName.c_str());
     setTransferLed(true);
 
@@ -1054,6 +1047,7 @@ void handleFileUploadAll()
       uploadBytes += written;
       if (written != upload.currentSize)
         uploadError = "sd_write_failed";
+      yield();
     }
     else
     {
@@ -1225,7 +1219,7 @@ void handleHandshake()
   startAP(newSsid, newPass);
 }
 
-bool connectToTrusted(uint32_t timeoutMs = 4000)
+bool connectToTrusted()
 {
   server.stop();
   // Core 3.x: softAPdisconnect(true) -> AP.end() deinit ca WiFi stack, nen goi
@@ -1234,26 +1228,25 @@ bool connectToTrusted(uint32_t timeoutMs = 4000)
   {
     WiFi.softAPdisconnect(true);
     WiFi.disconnect(true);
-    delay(200);
+    delay(300);
   }
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("PhantomR3b");
   WiFi.setSleep(false);
-  // Kenh 6 = HOTSPOT_CHANNEL cua server Linux: quet kenh 6 truoc (AP an, ~1s), khong thay moi quet cac kenh khac.
-  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS, 6);
+  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS);
 
   Serial.printf("[WIFI] Dang ket noi %s...\n", TRUSTED_SSID);
   unsigned long t = millis();
   while (WiFi.status() != WL_CONNECTED)
   {
-    if (millis() - t > timeoutMs)
+    if (millis() - t > STA_CONNECT_TIMEOUT_MS)
     {
       Serial.println("[WIFI] Ket noi that bai, quay ve AP.");
       startAP();
       return false;
     }
-    delay(150);
+    delay(200);
   }
 
   currentMode = MODE_STA;
@@ -1265,13 +1258,16 @@ bool connectToTrusted(uint32_t timeoutMs = 4000)
 
 void doWifiScan()
 {
-  // Neu dang co client ket noi vao AP cua R3b thi khong ngat AP
-  if (WiFi.softAPgetStationNum() > 0)
+  // TRUSTED_SSID chi phat khi may PC phat hien USB serial cua thiet bi nay.
+  // Chua cam USB -> AP do khong ton tai, thu ket noi chi lam mat AP + timeout vo ich.
+  if (!isUsbSerialConnected())
     return;
 
-  // TRUSTED_SSID la AP an do Dongle phat. Thu ket noi truc tiep (probe request).
-  Serial.println("[SCAN] Thu ket noi trusted AP an (Hotspot)...");
-  connectToTrusted(3000);
+  // TRUSTED_SSID la AP an -> khong the xac nhan bang scan (WiFi.SSID(i) rong).
+  // Thu ket noi truc tiep: WiFi.begin() gui probe request co ten nen tim duoc AP an.
+  // connectToTrusted() tu quay ve startAP() khi timeout.
+  Serial.println("[SCAN] USB da cam -> thu ket noi trusted AP an...");
+  connectToTrusted();
 }
 
 void checkSTAConnection()
@@ -1280,14 +1276,6 @@ void checkSTAConnection()
   {
     Serial.println("[WIFI] Mat ket noi STA, quay ve AP.");
     startAP();
-    return;
-  }
-
-  unsigned long now = millis();
-  if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)
-  {
-    lastHeartbeatMs = now;
-    notifyTrustedHost();
   }
 }
 
@@ -1967,17 +1955,6 @@ void setup()
   }
 
   loadDinhDanhFromSD();
-
-  Serial.println("[FS] Khoi tao LittleFS Flash...");
-  if (!LittleFS.begin(true))
-  {
-    Serial.println("[FS] WARN: Khong the mount LittleFS!");
-  }
-  else
-  {
-    Serial.println("[FS] LittleFS mounted OK");
-  }
-
   loadSsidList();
 
   uint8_t cardType = SD.cardType();
@@ -1994,36 +1971,39 @@ void setup()
   Serial.printf("[SD] Total: %s  Used: %s\n",
                 humanSize(SD.totalBytes()).c_str(), humanSize(SD.usedBytes()).c_str());
 
-  // TRUSTED_SSID an -> khong xac nhan bang scan, thu ket noi truc tiep (Hotspot tu Dongle).
-  Serial.println("[WIFI] Thu ket noi trusted AP an (Hotspot)...");
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname("PhantomR3b");
+  // TRUSTED_SSID an -> khong xac nhan bang scan, ket noi truc tiep roi cho timeout.
+  // Nhung AP nay chi bat khi PC thay USB serial: chua cam USB thi bo qua, len AP luon.
+  if (isUsbSerialConnected())
+  {
+    Serial.println("[WIFI] USB da cam -> thu ket noi trusted AP an...");
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname("PhantomR3b");
 
-  Serial.println("[WIFI] Ket noi STA...");
-  WiFi.setSleep(false);
-  // Kenh 6 = HOTSPOT_CHANNEL cua server Linux: quet kenh 6 truoc (AP an, ~1s), khong thay moi quet cac kenh khac.
-  WiFi.begin(TRUSTED_SSID, TRUSTED_PASS, 6);
-  unsigned long t = millis();
-  bool connected = false;
-  while (millis() - t < 4000UL)
-  {
-    if (WiFi.status() == WL_CONNECTED)
+    Serial.println("[WIFI] Ket noi STA...");
+    WiFi.setSleep(false);
+    WiFi.begin(TRUSTED_SSID, TRUSTED_PASS);
+    unsigned long t = millis();
+    bool connected = false;
+    while (millis() - t < STA_CONNECT_TIMEOUT_MS)
     {
-      connected = true;
-      break;
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        connected = true;
+        break;
+      }
+      delay(200);
     }
-    delay(150);
-  }
-  if (connected)
-  {
-    currentMode = MODE_STA;
-    updateConnectionLed();
-    Serial.printf("[WIFI] STA connected. IP: %s\n", WiFi.localIP().toString().c_str());
-    notifyTrustedHost();
-  }
-  else
-  {
-    Serial.println("[WIFI] Khong thay trusted AP, chuyen sang phat AP.");
+    if (connected)
+    {
+      currentMode = MODE_STA;
+      updateConnectionLed();
+      Serial.printf("[WIFI] STA connected. IP: %s\n", WiFi.localIP().toString().c_str());
+      notifyTrustedHost();
+    }
+    else
+    {
+      Serial.println("[WIFI] Ket noi STA that bai, chuyen sang AP.");
+    }
   }
 
   if (currentMode != MODE_STA)
